@@ -1,23 +1,17 @@
 name: Shopline Daily Report to LINE
 
-# 每次執行的標題會標上區間，例如 [today] / [yesterday] / [dry-run]
+# 每次執行的標題會標上區間，例如 [yesterday] / [dry-run]
 # 防重複機制靠這個標題判斷「同一個區間是否已經發送成功」
 run-name: >-
   ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '[dry-run] Shopline 報表'
-  || format('[{0}] Shopline 報表',
-       (github.event.schedule == '0 4 * * *' || github.event.schedule == '32 4 * * *') && 'today'
-       || (github.event_name == 'schedule' && 'yesterday' || inputs.period)) }}
+  || format('[{0}] Shopline 報表', github.event_name == 'schedule' && 'yesterday' || inputs.period) }}
 
 on:
   schedule:
-    # 04:00 UTC = 12:00 Asia/Taipei（提早 3 小時抵銷 GitHub 排程延遲，目標下午 3 點送達）-> 今日即時業績
-    - cron: '0 4 * * *'
-    # 04:32 UTC = 12:32 Asia/Taipei -> 今日即時業績【備用】主排程成功就自動略過
-    - cron: '32 4 * * *'
-    # 13:02 UTC = 21:02 Asia/Taipei（提早 3 小時抵銷 GitHub 排程延遲，目標凌晨 00:02 送達）-> 昨日完整日報
-    - cron: '2 13 * * *'
-    # 13:32 UTC = 21:32 Asia/Taipei -> 昨日完整日報【備用】主排程成功就自動略過
-    - cron: '32 13 * * *'
+    # 16:00 UTC = 00:00 Asia/Taipei -> 昨日完整日報
+    - cron: '0 16 * * *'
+    # 16:30 UTC = 00:30 Asia/Taipei -> 昨日完整日報【備用】主排程成功就自動略過
+    - cron: '30 16 * * *'
   workflow_dispatch:
     inputs:
       period:
@@ -26,17 +20,17 @@ on:
         default: 'yesterday'
         type: choice
         options:
-          - today
           - yesterday
+          - today
       dry_run:
         description: '只印出數字，不要真的發送 LINE 廣播（手動測試建議打勾）'
         required: false
         default: true
         type: boolean
 
-# 同一區間的主排程與備用排程不會同時跑，後到的會排隊等前一個結束後再檢查
+# 主排程與備用排程不會同時跑，後到的會排隊等前一個結束後再檢查
 concurrency:
-  group: shopline-report-${{ (github.event.schedule == '0 4 * * *' || github.event.schedule == '32 4 * * *') && 'today' || (github.event_name == 'schedule' && 'yesterday' || inputs.period) }}
+  group: shopline-report-${{ github.event_name == 'schedule' && 'yesterday' || inputs.period }}
   cancel-in-progress: false
 
 permissions:
@@ -48,7 +42,8 @@ jobs:
     # 固定版本，避開 10/19 起 ubuntu-latest 改為 Ubuntu 26
     runs-on: ubuntu-24.04
     env:
-      PERIOD: ${{ (github.event.schedule == '0 4 * * *' || github.event.schedule == '32 4 * * *') && 'today' || (github.event_name == 'schedule' && 'yesterday' || inputs.period) }}
+      PERIOD: ${{ github.event_name == 'schedule' && 'yesterday' || inputs.period }}
+      TZ: Asia/Taipei
     steps:
       - name: Skip if this period was already sent
         id: check
@@ -57,14 +52,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           WF=$(basename "${GITHUB_WORKFLOW_REF%@*}")
-          SINCE=$(date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          # 只看「台灣時間今天 00:00 之後」成功的執行，避免把前一天的日報算進來
+          SINCE=$(date -u -d "$(TZ=Asia/Taipei date +%Y-%m-%d) 00:00 +0800" +%Y-%m-%dT%H:%M:%SZ)
           DONE=$(gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/${WF}/runs" \
             -f status=success -f created=">=${SINCE}" -f per_page=50 \
             --jq "[.workflow_runs[] | select(.id != ${GITHUB_RUN_ID}) | select(.display_title | startswith(\"[${PERIOD}]\"))] | length")
-          echo "近 12 小時內 [${PERIOD}] 已成功的執行數：${DONE}"
+          echo "台灣時間今天 00:00 後 [${PERIOD}] 已成功的執行數：${DONE}"
           if [ "${DONE}" -gt 0 ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::[${PERIOD}] 報表今天已經發送過，這次略過，不重複發送。"
+            echo "::notice::昨日日報今天已經發送過，這次略過，不重複發送。"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
